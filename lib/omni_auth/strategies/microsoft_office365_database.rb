@@ -16,16 +16,38 @@ class OmniAuth::Strategies::MicrosoftOffice365Database < OmniAuth::Strategies::M
 
   def self.setup
     config = Setting.get('auth_microsoft_office365_credentials') || {}
+    cloud  = MicrosoftCloud.new(config['cloud'])
     tenant = config['app_tenant'].presence || 'common'
 
     {
+      microsoft_cloud: cloud.name,
+      scope:           "openid #{cloud.graph_scope('User.Read')}",
       client_id:      config['app_id'],
       client_secret:  config['app_secret'],
       client_options: {
+        site:          "https://#{cloud.login_host}",
         authorize_url: "/#{tenant}/oauth2/v2.0/authorize",
         token_url:     "/#{tenant}/oauth2/v2.0/token",
       },
     }
+  rescue ArgumentError => e
+    { microsoft_cloud_error: e }
+  end
+
+  def request_phase
+    return fail!(:invalid_cloud, options[:microsoft_cloud_error]) if options[:microsoft_cloud_error]
+
+    super
+  end
+
+  def callback_phase
+    return fail!(:invalid_cloud, options[:microsoft_cloud_error]) if options[:microsoft_cloud_error]
+
+    super
+  end
+
+  def raw_info
+    @raw_info ||= access_token.get("#{microsoft_cloud.graph_base_url}me").parsed
   end
 
   # The gem's raw_info only calls the Graph /me REST endpoint, which never
@@ -48,10 +70,14 @@ class OmniAuth::Strategies::MicrosoftOffice365Database < OmniAuth::Strategies::M
 
   private
 
+  def microsoft_cloud
+    MicrosoftCloud.new(options&.[](:microsoft_cloud))
+  end
+
   # Replaces the gem's version, which fails the whole login on any photo error
   # but a missing photo (e.g. while Exchange Online is down) - the avatar is optional.
   def avatar_file
-    photo = access_token.get('https://graph.microsoft.com/v1.0/me/photo/$value') { |req| req.options.timeout = PROFILE_PHOTO_TIMEOUT }
+    photo = access_token.get("#{microsoft_cloud.graph_base_url}me/photo/$value") { |req| req.options.timeout = PROFILE_PHOTO_TIMEOUT }
     ext   = photo.content_type.to_s.delete_prefix('image/')
 
     Tempfile.new(['avatar', ".#{ext}"]).tap do |file|
@@ -59,7 +85,7 @@ class OmniAuth::Strategies::MicrosoftOffice365Database < OmniAuth::Strategies::M
       file.write(photo.body)
       file.rewind
     end
-  rescue OAuth2::Error, Faraday::Error => e
+  rescue ::OAuth2::Error, Faraday::Error => e
     Rails.logger.warn { "Failed to fetch MS365 profile photo: #{e.message}" } if e.response.try(:status) != 404
     nil
   end
