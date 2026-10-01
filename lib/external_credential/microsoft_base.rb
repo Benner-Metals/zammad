@@ -21,7 +21,7 @@ class ExternalCredential::MicrosoftBase < ExternalCredential::Base::ChannelXoaut
     raise NotImplementedError
   end
 
-  def self.inbound_options_to_preserve
+  def self.inbound_options_to_preserve(_existing_channel, _channel_options)
     %i[folder keep_on_server]
   end
 
@@ -134,7 +134,7 @@ class ExternalCredential::MicrosoftBase < ExternalCredential::Base::ChannelXoaut
         channel_options[:outbound][:options][:shared_mailbox] = shared_mailbox
       end
 
-      inbound_options_to_preserve.each do |key|
+      inbound_options_to_preserve(existing_channel, channel_options).each do |key|
         channel_options[:inbound][:options][key] = existing_channel.options[:inbound][:options][key]
       end
 
