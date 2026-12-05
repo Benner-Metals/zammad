@@ -14,7 +14,7 @@ RSpec.describe Channel::Driver::MicrosoftGraphInbound, :aggregate_failures do
     allow(MicrosoftGraph).to receive(:new).and_return(graph)
     allow(graph).to receive(:get_message_folder_details).with('inbox').and_return({ id: 'source' })
     allow(graph).to receive(:get_message_folder_details).with('destination').and_return({ id: 'destination' })
-    allow(graph).to receive_messages(list_messages: { items: [{ id: 'message' }], total_count: 1 }, get_message_basic_details: { headers: {}, size: 100 }, get_raw_message: 'mail', move_message: { id: 'moved' }, mark_message_as_read: nil, delete_message: nil)
+    allow(graph).to receive_messages(list_messages: { items: [{ id: 'message' }], total_count: 1 }, get_message_basic_details: { headers: { 'Subject' => 'Hello' }, size: 100, version: 'v1' }, get_raw_message: 'mail', move_message: { id: 'moved' }, mark_message_as_read: nil, delete_message: nil)
     allow(Channel::Driver::BaseEmailInbound::MessageValidator).to receive(:new).and_return(validator)
     allow(validator).to receive(:already_imported?).with(true, channel).and_return(false)
     allow(driver).to receive(:process)
@@ -266,7 +266,8 @@ RSpec.describe Channel::Driver::MicrosoftGraphInbound, :aggregate_failures do
     end
     driver.fetch(options, channel)
 
-    expect(driver).to have_received(:process_oversized_mail).with(channel, 'mail')
+    expect(driver).to have_received(:process_oversized_mail).with(channel, 'Subject: Hello', 100)
+    expect(graph).not_to have_received(:get_raw_message)
     expect(graph).to have_received(:move_message)
   end
 
@@ -280,6 +281,31 @@ RSpec.describe Channel::Driver::MicrosoftGraphInbound, :aggregate_failures do
 
     expect(driver.fetch(options, channel.reload)).to include(fetched: 0)
     expect(driver).to have_received(:process_oversized_mail).once
+  end
+
+  it 'rejects the new version if an oversized item changes before its move can be retried' do
+    allow(validator).to receive(:too_large?).and_return([20, 10])
+    Setting.set('postmaster_send_reject_if_mail_too_large', true)
+    allow(driver).to receive(:process_oversized_mail)
+    allow(graph).to receive(:move_message).and_raise(MicrosoftGraph::ApiError.new({ code: 'ErrorAccessDenied', message: 'Denied' }))
+    expect { driver.fetch(options, channel) }.to raise_error(MicrosoftGraph::ApiError)
+    allow(graph).to receive_messages(get_message_basic_details: { headers: { 'Subject' => 'Revised' }, size: 100, version: 'v2' }, move_message: { id: 'moved' })
+
+    expect(driver.fetch(options, channel.reload)).to include(fetched: 1)
+    expect(driver).to have_received(:process_oversized_mail).twice
+    expect(graph).not_to have_received(:get_raw_message)
+  end
+
+  it 'finishes a pending move recorded by the previous build without sending another rejection' do
+    channel.preferences[:microsoft_graph_pending_move] = {
+      message_id: 'message', mailbox: options[:user], cloud: 'global', client_tenant: nil, sha256: Digest::SHA256.hexdigest('mail'),
+    }
+    channel.save!
+    allow(validator).to receive(:too_large?).and_return([20, 10])
+    allow(driver).to receive(:process_oversized_mail)
+    expect(driver.fetch(options, channel.reload)).to include(fetched: 0)
+    expect(driver).not_to have_received(:process_oversized_mail)
+    expect(graph).to have_received(:move_message)
   end
 
   it 'leaves oversized messages untouched when rejection is disabled' do

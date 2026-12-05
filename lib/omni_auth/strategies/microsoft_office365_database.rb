@@ -22,9 +22,9 @@ class OmniAuth::Strategies::MicrosoftOffice365Database < OmniAuth::Strategies::M
     {
       microsoft_cloud: cloud.name,
       scope:           "openid #{cloud.graph_scope('User.Read')}",
-      client_id:      config['app_id'],
-      client_secret:  config['app_secret'],
-      client_options: {
+      client_id:       config['app_id'],
+      client_secret:   config['app_secret'],
+      client_options:  {
         site:          "https://#{cloud.login_host}",
         authorize_url: "/#{tenant}/oauth2/v2.0/authorize",
         token_url:     "/#{tenant}/oauth2/v2.0/token",

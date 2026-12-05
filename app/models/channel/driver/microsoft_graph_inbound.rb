@@ -89,22 +89,35 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
       return MessageResult.new(success: false)
     end
 
-    return fetch_and_move_message(message_id, message_validator, count, count_all) if @post_import_action == 'move' || message_id == pending_move_id
-
-    # ignore already imported
-    if message_validator.already_imported?(@keep_on_server, @channel)
+    track_move = @post_import_action == 'move' || message_id == pending_move_id
+    if !track_move && message_validator.already_imported?(@keep_on_server, @channel)
       post_import_message(message_id)
       Rails.logger.info "Ignore message #{count}/#{count_all}, because message message id already imported. Graph API Message ID: #{message_id}."
 
       return MessageResult.new(success: false)
     end
 
-    msg = fetch_raw_message(message_id, count, count_all)
-    result = process_fetched_message(msg, message_id, message_validator, count, count_all)
-    return result if !result.success
+    # Some stores omit the size property. In that case use the downloaded message once.
+    if message_meta[:size].nil?
+      msg = fetch_raw_message(message_id, count, count_all)
+      message_validator = MessageValidator.new(message_meta[:headers], msg.bytesize)
+    end
 
+    if (too_large = message_validator.too_large?)
+      return handle_oversized_message(message_id, message_meta, msg, too_large, count, count_all, track_move)
+    end
+
+    msg ||= fetch_raw_message(message_id, count, count_all)
+    if track_move
+      return complete_move(message_id, move_receipt(message_id, msg)) do
+        process(@channel, msg, false)
+        MessageResult.new(success: true)
+      end
+    end
+
+    process(@channel, msg, false)
     post_import_message(message_id)
-    result
+    MessageResult.new(success: true)
   end
 
   def messages_iterator(keep_on_server, options)
@@ -167,8 +180,7 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
     pending = @channel.preferences[:microsoft_graph_pending_move]
     return if pending.blank?
 
-    context_keys = %i[mailbox cloud client_tenant]
-    return if pending.slice(*context_keys) != move_receipt(nil, '').slice(*context_keys)
+    return if pending.slice(*move_context.keys) != move_context
 
     pending[:message_id]
   end
@@ -212,49 +224,56 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
     nil
   end
 
-  def process_fetched_message(msg, message_id, message_validator, count, count_all, too_large_info: message_validator.too_large?)
-    # do not process too big messages, instead download & send postmaster reply
-    if too_large_info
-      if Setting.get('postmaster_send_reject_if_mail_too_large') == true
-        info = "  - download message #{count}/#{count_all} - ignore message because it's too large (is:#{too_large_info[0]} MB/max:#{too_large_info[1]} MB) - Graph API Message ID: #{message_id}"
-        Rails.logger.info info
-        after_action = [:notice, "#{info}\n"]
-        process_oversized_mail(@channel, msg)
-      else
-        info = "  - ignore message #{count}/#{count_all} - because message is too large (is:#{too_large_info[0]} MB/max:#{too_large_info[1]} MB) - Graph API Message ID: #{message_id}"
-        Rails.logger.info info
+  def handle_oversized_message(message_id, meta, raw, too_large, count, count_all, track_move)
+    pending = @channel.preferences[:microsoft_graph_pending_move] if track_move
+    receipt = if track_move && raw
+                move_receipt(message_id, raw)
+              elsif track_move
+                move_context.merge(message_id:, graph_version: meta[:version], size: meta[:size])
+              end
 
-        return MessageResult.new(success: false, after_action: [:too_large_ignored, "#{info}\n"])
-      end
-    else
-      process(@channel, msg, false)
+    # Older builds stored only a MIME digest. Verify that one outstanding move with its original format.
+    if !raw && pending&.key?(:sha256) && message_id == pending_move_id
+      legacy_receipt = move_receipt(message_id, fetch_raw_message(message_id, count, count_all))
+      receipt = legacy_receipt if pending == legacy_receipt
     end
 
-    MessageResult.new(success: true, after_action: after_action)
+    if pending && pending == receipt
+      post_import_message(message_id)
+      clear_pending_move!
+      return MessageResult.new(success: false)
+    end
+
+    info = "  - ignore message #{count}/#{count_all} - because message is too large (is:#{too_large[0]} MB/max:#{too_large[1]} MB) - Graph API Message ID: #{message_id}"
+    Rails.logger.info info
+    if Setting.get('postmaster_send_reject_if_mail_too_large') != true
+      return MessageResult.new(success: false, after_action: [:too_large_ignored, "#{info}\n"])
+    end
+
+    # A header-only rejection needs a Graph version to distinguish a changed item on a move retry.
+    if track_move && !raw && meta[:version].blank?
+      raise 'Microsoft Graph did not return the version of the oversized message.'
+    end
+
+    process_oversized_mail(@channel, *oversized_message_headers_and_size(message_id, meta, raw, count, count_all))
+    result = MessageResult.new(success: true, after_action: [:notice, "#{info}\n"])
+    return complete_move(message_id, receipt) { result } if track_move
+
+    post_import_message(message_id)
+    result
   end
 
-  def fetch_and_move_message(message_id, message_validator, count, count_all)
-    msg = fetch_raw_message(message_id, count, count_all)
-    receipt = move_receipt(message_id, msg)
-    too_large_info = message_validator.too_large?
-    if too_large_info && @channel.preferences[:microsoft_graph_pending_move] != receipt
-      processed = process_fetched_message(msg, message_id, message_validator, count, count_all, too_large_info:)
-      return processed if !processed.success
-    end
-
+  def complete_move(message_id, receipt)
     result = Channel.transaction do
       if @channel.preferences[:microsoft_graph_pending_move] == receipt
         MessageResult.new(success: false)
       else
-        processed ||= process_fetched_message(msg, message_id, message_validator, count, count_all, too_large_info: nil)
-        if processed.success
-          @channel.preferences[:microsoft_graph_pending_move] = receipt
-          persist_move_receipt!
-        end
+        processed = yield
+        @channel.preferences[:microsoft_graph_pending_move] = receipt
+        persist_move_receipt!
         processed
       end
     end
-    return result if result.after_action&.first == :too_large_ignored
 
     post_import_message(message_id)
     clear_pending_move!
@@ -265,9 +284,11 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
   end
 
   def move_receipt(message_id, msg)
+    move_context.merge(message_id:, sha256: Digest::SHA256.hexdigest(msg))
+  end
+
+  def move_context
     {
-      message_id:    message_id,
-      sha256:        Digest::SHA256.hexdigest(msg),
       mailbox:       (@options[:shared_mailbox].presence || @options[:user]).downcase,
       cloud:         @options[:cloud].presence || 'global',
       client_tenant: @channel.options.dig(:auth, :client_tenant).presence,
