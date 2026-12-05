@@ -11396,6 +11396,10 @@ msgstr ""
 msgid "Microsoft Authenticator"
 msgstr ""
 
+#: app/models/channel/driver/microsoft_graph_inbound.rb:261
+msgid "Microsoft Graph did not return the version of the oversized message."
+msgstr ""
+
 #: app/models/webhook/pre_defined/microsoft_teams.rb:5
 msgid "Microsoft Teams Notifications"
 msgstr ""

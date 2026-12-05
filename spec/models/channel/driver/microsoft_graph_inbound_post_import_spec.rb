@@ -264,7 +264,7 @@ RSpec.describe Channel::Driver::MicrosoftGraphInbound, :aggregate_failures do
     allow(driver).to receive(:process_oversized_mail) do
       expect(Channel.connection.open_transactions).to eq(outer_transactions)
     end
-    driver.fetch(options, channel)
+    expect(driver.fetch(options, channel)[:notice]).to include('replying as postmaster')
 
     expect(driver).to have_received(:process_oversized_mail).with(channel, 'Subject: Hello', 100)
     expect(graph).not_to have_received(:get_raw_message)
@@ -308,6 +308,21 @@ RSpec.describe Channel::Driver::MicrosoftGraphInbound, :aggregate_failures do
     expect(driver).not_to have_received(:process_oversized_mail)
     expect(graph).not_to have_received(:get_raw_message)
     expect(graph).to have_received(:move_message)
+  end
+
+  it 'discards an obsolete digest after checking a changed oversized item once' do
+    channel.preferences[:microsoft_graph_pending_move] = {
+      message_id: 'message', mailbox: options[:user], cloud: 'global', client_tenant: nil, sha256: Digest::SHA256.hexdigest('old'),
+    }
+    channel.save!
+    allow(graph).to receive(:get_raw_message_sha256).and_return(Digest::SHA256.hexdigest('new'))
+    allow(validator).to receive(:too_large?).and_return([20, 10])
+    Setting.set('postmaster_send_reject_if_mail_too_large', false)
+
+    2.times { expect { driver.fetch(options, channel.reload) }.to raise_error(%r{because message is too large}) }
+    expect(graph).to have_received(:get_raw_message_sha256).once
+    expect(graph).not_to have_received(:move_message)
+    expect(channel.reload.preferences[:microsoft_graph_pending_move]).to be_nil
   end
 
   it 'leaves oversized messages untouched when rejection is disabled' do
