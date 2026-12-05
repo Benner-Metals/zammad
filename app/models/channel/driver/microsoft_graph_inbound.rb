@@ -224,36 +224,41 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
     nil
   end
 
-  def handle_oversized_message(message_id, meta, raw, too_large, count, count_all, track_move)
-    pending = @channel.preferences[:microsoft_graph_pending_move] if track_move
-    receipt = if track_move && meta[:version].present?
-                move_context.merge(message_id:, graph_version: meta[:version])
-              elsif track_move && raw
-                move_receipt(message_id, raw)
-              end
-
-    # Older builds stored only a MIME digest. Verify that one outstanding move with its original format.
+  def oversized_move_receipt(message_id, meta, raw)
+    pending = @channel.preferences[:microsoft_graph_pending_move]
     if pending&.key?(:sha256) && message_id == pending_move_id
+      # Older builds stored only a MIME digest. Check that one outstanding move in its original format.
       digest = raw ? Digest::SHA256.hexdigest(raw) : @graph.get_raw_message_sha256(message_id)
-      legacy_receipt = move_context.merge(message_id:, sha256: digest)
-      receipt = legacy_receipt if pending == legacy_receipt
+      return pending if pending[:sha256] == digest
+
+      # The content was replaced. Future polls need not stream the obsolete digest again.
+      clear_pending_move!
     end
 
-    if pending && pending == receipt
+    return move_context.merge(message_id:, graph_version: meta[:version]) if meta[:version].present?
+
+    move_receipt(message_id, raw) if raw
+  end
+
+  def handle_oversized_message(message_id, meta, raw, too_large, count, count_all, track_move)
+    receipt = oversized_move_receipt(message_id, meta, raw) if track_move
+    if receipt && receipt == @channel.preferences[:microsoft_graph_pending_move]
       post_import_message(message_id)
       clear_pending_move!
       return MessageResult.new(success: false)
     end
 
-    info = "  - ignore message #{count}/#{count_all} - because message is too large (is:#{too_large[0]} MB/max:#{too_large[1]} MB) - Graph API Message ID: #{message_id}"
+    reject = Setting.get('postmaster_send_reject_if_mail_too_large') == true
+    reason = reject ? 'because message is too large, replying as postmaster' : 'because message is too large'
+    info = "  - ignore message #{count}/#{count_all} - #{reason} (is:#{too_large[0]} MB/max:#{too_large[1]} MB) - Graph API Message ID: #{message_id}"
     Rails.logger.info info
-    if Setting.get('postmaster_send_reject_if_mail_too_large') != true
+    if !reject
       return MessageResult.new(success: false, after_action: [:too_large_ignored, "#{info}\n"])
     end
 
     # A header-only rejection needs a Graph version to distinguish a changed item on a move retry.
     if track_move && !receipt
-      raise 'Microsoft Graph did not return the version of the oversized message.'
+      raise __('Microsoft Graph did not return the version of the oversized message.')
     end
 
     process_oversized_mail(@channel, *oversized_message_headers_and_size(message_id, meta, raw, count, count_all))
