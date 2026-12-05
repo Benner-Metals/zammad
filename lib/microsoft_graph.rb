@@ -1,14 +1,13 @@
 # Copyright (C) 2012-2026 Zammad Foundation, https://zammad-foundation.org/
 
 class MicrosoftGraph
-  BASE_URL = 'https://graph.microsoft.com/v1.0/'.freeze
-
   attr_reader :bearer_token, :mailbox
 
-  def initialize(access_token:, mailbox:)
+  def initialize(access_token:, mailbox:, cloud: nil)
     super()
     @bearer_token = access_token
     @mailbox      = mailbox
+    @cloud        = MicrosoftCloud.new(cloud)
   end
 
   def send_message(mail)
@@ -91,18 +90,33 @@ class MicrosoftGraph
   def get_message_basic_details(message_id)
     result = make_request("messages/#{message_id}/?$expand=singleValueExtendedProperties($filter=Id%20eq%20'LONG%200x0E08')&$select=internetMessageHeaders")
 
-    size = result.fetch(:singleValueExtendedProperties)
+    size = result.fetch(:singleValueExtendedProperties, [])
       .find { |elem| elem[:id] == 'Long 0xe08' }
       &.dig(:value)
       &.to_i
 
     headers = headers_to_hash result.fetch(:internetMessageHeaders, {})
 
-    { headers:, size: }
+    { headers:, size:, version: result['@odata.etag'] }
+  end
+
+  def get_message_sender_details(message_id)
+    result = make_request("messages/#{message_id}?$select=from,subject,internetMessageId")
+
+    {
+      from_name:    result.dig(:from, :emailAddress, :name),
+      from_address: result.dig(:from, :emailAddress, :address),
+      subject:      result[:subject],
+      message_id:   result[:internetMessageId],
+    }
   end
 
   def get_raw_message(message_id)
     make_request("messages/#{message_id}/$value", json: false)
+  end
+
+  def get_raw_message_sha256(message_id)
+    make_request("messages/#{message_id}/$value", json: false, options: { response_sha256_only: true })
   end
 
   def mark_message_as_read(message_id)
@@ -113,6 +127,10 @@ class MicrosoftGraph
     make_request("messages/#{message_id}", method: :delete)
   end
 
+  def move_message(message_id, destination_id)
+    make_request("messages/#{message_id}/move", method: :post, params: { destinationId: destination_id })
+  end
+
   private
 
   def make_request(path, method: :get, json: true, params: {}, options: {})
@@ -120,7 +138,7 @@ class MicrosoftGraph
     options[:json] = json
     options[:log]  = { facility: 'MicrosoftGraph', log_only_on_error: true }
 
-    uri = URI(path).host.present? ? path : "#{BASE_URL}#{mailbox_path}#{path}"
+    uri = request_uri(path)
 
     response = UserAgent.send(method, uri, params, options)
 
@@ -133,6 +151,19 @@ class MicrosoftGraph
     end
 
     response.body
+  end
+
+  def request_uri(path)
+    uri = URI(path)
+    if uri.host.blank? && uri.scheme.blank?
+      return "#{@cloud.graph_base_url}#{mailbox_path}#{path}"
+    end
+
+    if uri.scheme != 'https' || uri.host != @cloud.graph_host || uri.port != 443 || uri.userinfo.present? || !uri.path.start_with?('/v1.0/')
+      raise ArgumentError, __('Invalid Microsoft Graph pagination URL.')
+    end
+
+    uri.to_s
   end
 
   def handle_error!(response)

@@ -21,7 +21,7 @@
 'lint: shellcheck':
   extends:
     - .template_lint
-  timeout: 2 minutes
+  timeout: 4 minutes
   image: koalaman/shellcheck-alpine:stable
   cache: []
   before_script: []
@@ -46,7 +46,7 @@
     - bundle exec rails zeitwerk:check
     - .gitlab/check_graphql_api_consistency.sh
 
-'lint: ruby & security':
+'lint: ruby & brakeman':
   extends:
     - .template_lint
   timeout: 10 minutes
@@ -63,11 +63,8 @@
     - echo "Rubocop check…"
     - bundle exec .dev/rubocop/validate_todos.rb
     - bundle exec rubocop --parallel
-    - echo "bundler-audit security check…"
-    - gem exec bundle-audit update
-    - gem exec bundle-audit
     - echo "Brakeman security check…"
-    - bundle exec brakeman -o /dev/stdout -o tmp/brakeman-report.html
+    - bin/brakeman -o /dev/stdout -o tmp/brakeman-report.html
     - echo "Checking if yard can generate documentation…"
     - bundle exec yard --no-output --no-progress
     - echo "Verify that vendored gems are not world writable"
@@ -76,10 +73,38 @@
     - echo "Finally, ensure cleanup.sh passes…"
     - script/build/cleanup.sh
 
-'lint: markdown, coffee & css':
+# The advisory database is fetched at runtime, so a newly published advisory fails this
+#   job without any change in the commit. It therefore blocks only where that is the
+#   point: merge requests that change the gems, and the scheduled pipelines. Everywhere
+#   else it only warns.
+# Advisories that cannot be fixed yet are ignored in .bundler-audit.yml.
+'lint: bundle-audit':
   extends:
     - .template_lint
   timeout: 5 minutes
+  rules:
+    - !reference [.job_rules, variable_filters]
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - .bundler-audit.yml
+        - Gemfile
+        - Gemfile.lock
+      when: on_success
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: on_success
+    - when: on_success
+      allow_failure: true
+  before_script:
+    - !reference [.scripts, source_rvm]
+    - !reference [.scripts, bundle_install]
+  after_script: []
+  script:
+    - bundle exec bundle-audit check --update
+
+'lint: markdown, coffee & css':
+  extends:
+    - .template_lint
+  timeout: 6 minutes
   cache: !reference [.cache, read_only_nodejs]
   before_script:
     - !reference [.scripts, pnpm_install]
@@ -101,6 +126,9 @@
   before_script:
     - !reference [.scripts, pnpm_install]
     - !reference [.scripts, source_rvm]
+  variables:
+    # V8 derives its default heap limit from host RAM (~1.9 GB on 4 GB runners), too small for vue-tsc.
+    NODE_OPTIONS: '--max-old-space-size=2560'
   script:
     - echo "TypeScript compiler check…"
     - pnpm lint:ts
@@ -121,7 +149,7 @@
 'lint: orphaned ruby gems':
   extends:
     - .template_lint_rails
-  timeout: 2 minutes
+  timeout: 4 minutes
   allow_failure: true
   rules:
     - !reference [.job_rules, variable_filters]
@@ -132,7 +160,7 @@
 'update CI variables':
   extends:
     - .template_lint_rails
-  timeout: 4 minutes
+  timeout: 6 minutes
   rules:
     - !reference [.job_rules, variable_filters]
     - if: $CI_PIPELINE_SOURCE != "schedule"
@@ -148,7 +176,7 @@
     name: 'zricethezav/gitleaks:latest'
     entrypoint: ['']
   cache: []
-  timeout: 2 minutes
+  timeout: 4 minutes
   variables:
     # Go uses all CPUs by default.
     GOMAXPROCS: 1

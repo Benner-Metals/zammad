@@ -92,7 +92,11 @@ class TicketsController < ApplicationController
           raise Exceptions::UnprocessableContent, __('Shared draft cannot be selected for this ticket.')
         end
 
-        shared_draft&.destroy
+        if shared_draft
+          authorize!(shared_draft, :destroy?)
+
+          shared_draft.destroy
+        end
       end
 
       # Prevent direct access to checklist via API
@@ -187,7 +191,7 @@ class TicketsController < ApplicationController
 
       # create article if given
       if params[:article]
-        article_create(ticket, params[:article])
+        article_create(ticket, params[:article], agent_access: TicketPolicy.new(current_user, ticket).agent_create_access?)
       end
 
       # create links (e. g. in case of ticket split)
@@ -254,18 +258,18 @@ class TicketsController < ApplicationController
     # disable changes on ticket number
     clean_params.delete('number')
 
+    agent_access = TicketPolicy.new(current_user, ticket).agent_update_access?
+
     # overwrite params
-    if !current_user.permissions?('ticket.agent')
-      %i[group group_id owner owner_id customer customer_id organization organization_id preferences].each do |key|
-        clean_params.delete(key)
-      end
+    if !agent_access
+      clean_params.slice!(:screen, *customer_editable_attribute_names)
     end
 
     Transaction.execute do
       ticket.with_lock do
         handle_shared_draft(ticket, params[:article])
 
-        macro = handle_macro_perform_changes(params['macro.id'], params['macro.perform_changes'])
+        macro = handle_macro_perform_changes(ticket, params['macro.id'], params['macro.perform_changes'])
 
         # NB: Perform optional macro actions, but only after the ticket changes were made.
         #   This is needed because macros in the legacy app are applied in the frontend, just before the submission.
@@ -274,11 +278,11 @@ class TicketsController < ApplicationController
           ticket.assign_attributes(clean_params)
           ticket.perform_changes(macro, 'macro', nil, current_user.id) do |object, _save_needed|
             object.save!
-            article_create(ticket, params[:article]) if params[:article].present?
+            article_create(ticket, params[:article], agent_access:) if params[:article].present?
           end
         else
           ticket.update!(clean_params)
-          article_create(ticket, params[:article]) if params[:article].present?
+          article_create(ticket, params[:article], agent_access:) if params[:article].present?
         end
       end
     end
@@ -538,7 +542,16 @@ class TicketsController < ApplicationController
 
   private
 
+  # Transaction dispatch runs before this and leaves the user context blank, which the asset
+  #   filters treat as unprivileged. Re-establish it, so the response is scoped to the caller
+  #   instead of being redacted as if nobody was logged in.
   def render_reloaded_ticket(ticket, status: :ok)
+    UserInfo.with_user_id(current_user.id) do
+      render_reloaded_ticket_response(ticket, status:)
+    end
+  end
+
+  def render_reloaded_ticket_response(ticket, status:)
     if response_expand?
       result = ticket.reload.attributes_with_association_names
       render(json: result, status:)
@@ -569,11 +582,19 @@ class TicketsController < ApplicationController
       raise Exceptions::UnprocessableContent, __('Shared draft cannot be selected for this ticket.')
     end
 
-    shared_draft&.destroy
+    return if !shared_draft
+
+    authorize!(shared_draft, :destroy?)
+
+    shared_draft.destroy
   end
 
-  def handle_macro_perform_changes(id, perform_changes)
-    return if id.blank? || perform_changes.blank? || !current_user.permissions?('ticket.agent')
+  def customer_editable_attribute_names
+    %w[title state_id] + ObjectManager::Attribute.for_object('Ticket').active.where(internal: false).pluck(:name)
+  end
+
+  def handle_macro_perform_changes(ticket, id, perform_changes)
+    return if id.blank? || perform_changes.blank? || !TicketPolicy.new(current_user, ticket).agent_update_access?
 
     macro = Macro.lookup(id:)
     return if !macro

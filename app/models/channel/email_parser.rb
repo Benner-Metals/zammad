@@ -81,6 +81,8 @@ class Channel::EmailParser
     msg = Mail::Utilities.binary_unsafe_to_crlf(msg)
     mail = Mail.new(msg)
 
+    Channel::EmailParser::StructureCheck.new(mail).verify!
+
     message_ensure_message_id(msg, mail)
 
     Channel::EmailParser::Encoding.force_parts_encoding_if_needed(mail)
@@ -130,7 +132,8 @@ returns
 
   def process(channel, msg, exception = true)
     process_with_timeout(channel, msg)
-  rescue => e
+  # SystemStackError is no StandardError; uncaught, it stops every fetch at this email, which stays on the server.
+  rescue StandardError, SystemStackError => e
     failed_email = ::FailedEmail.create!(data: msg, parsing_error: e)
 
     message = <<~MESSAGE.chomp
@@ -170,7 +173,7 @@ returns
 
     filters = {}
     Setting.where(area: 'Postmaster::PreFilter').reorder(:name).each do |setting|
-      filters[setting.name] = Setting.get(setting.name).constantize
+      filters[setting.name] = postmaster_filter!(setting.name)
     end
     filters.each do |key, backend|
       Rails.logger.debug { "run postmaster pre filter #{key}: #{backend}" }
@@ -326,7 +329,13 @@ returns
     # run postmaster post filter
     filters = {}
     Setting.where(area: 'Postmaster::PostFilter').reorder(:name).each do |setting|
-      filters[setting.name] = Setting.get(setting.name).constantize
+      filter = postmaster_filter(setting.name)
+      if !filter
+        Rails.logger.error "can't load postmaster post filter #{setting.name}: '#{Setting.get(setting.name)}' is not a postmaster filter"
+        next
+      end
+
+      filters[setting.name] = filter
     end
     filters.each_value do |backend|
       Rails.logger.debug { "run postmaster post filter #{backend}" }
@@ -521,6 +530,8 @@ returns
 
         article.update!(body: parsed[:body], content_type: parsed[:content_type])
       end
+    rescue Channel::EmailParser::StructureCheck::LimitExceeded => e
+      puts "ERROR: Failed to reprocess the article: #{e.message}" # rubocop:disable Rails/Output
     end
 
     puts "#{articles.count} articles are affected." # rubocop:disable Rails/Output
@@ -533,8 +544,16 @@ returns
 
 =end
 
-  def process_oversized_mail(channel, msg)
-    postmaster_response(channel, msg)
+  def process_oversized_mail(channel, msg, size = msg.size)
+    postmaster_response(channel, msg, size)
+  end
+
+  # An empty line as #parse sees it, after it turned every CR, LF and CRLF into a CRLF.
+  HEADER_SECTION_END = %r{(?>\r\n|\r|\n){2}}
+
+  # The header section of a raw email, for callers that need no more than its headers.
+  def self.header_section(msg)
+    msg.dup.force_encoding('binary').lstrip.split(HEADER_SECTION_END, 2).first.to_s
   end
 
   SAMPLE_MAIL_FIELDS = %i[from from_email from_display_name to cc subject body content_type reply-to attachments].freeze
@@ -547,6 +566,16 @@ returns
   end
 
   private
+
+  def postmaster_filter(setting_name)
+    ApplicationLib.load_adapter(Setting.get(setting_name), namespace: Channel::Filter)
+  end
+
+  # A pre filter that can't be loaded stops the processing, as skipping one (e.g. the trusted
+  #   filter) would let the mail through unchecked.
+  def postmaster_filter!(setting_name)
+    postmaster_filter(setting_name) || raise("Postmaster filter #{setting_name} '#{Setting.get(setting_name)}' is not a postmaster filter")
+  end
 
   # generate Message ID on the fly if it was missing
   # yes, Mail gem generates one in some cases
@@ -561,11 +590,16 @@ returns
 
   # Auto reply as the postmaster to oversized emails with:
   # [undeliverable] Message too large
-  def postmaster_response(channel, msg)
+  def postmaster_response(channel, msg, size)
     begin
-      reply_mail = compose_postmaster_reply(msg)
+      reply_mail = compose_postmaster_reply(msg, size:)
     rescue NotificationFactory::FileNotFoundError => e
       Rails.logger.error "No valid postmaster email_oversized template found. Skipping postmaster reply. #{e.inspect}"
+      return
+    end
+
+    if reply_mail[:to].blank?
+      Rails.logger.info 'Mail too large has no sender address. Skipping postmaster reply.'
       return
     end
 
@@ -578,14 +612,15 @@ returns
   end
 
   # Compose a "Message too large" reply to the given message
-  def compose_postmaster_reply(raw_incoming_mail, locale = nil)
-    parsed_incoming_mail = Channel::EmailParser.new.parse(raw_incoming_mail)
+  def compose_postmaster_reply(raw_incoming_mail, locale = nil, size: raw_incoming_mail.size)
+    # A mail without any sender gets no reply, which the caller decides on the empty recipient.
+    parsed_incoming_mail = Channel::EmailParser.new.parse(self.class.header_section(raw_incoming_mail), allow_missing_attribute_exceptions: false)
 
     # construct a dummy mail object
     mail = MESSAGE_STRUCT.new
     mail.from_display_name = parsed_incoming_mail[:from_display_name]
     mail.subject = parsed_incoming_mail[:subject]
-    mail.msg_size = format('%<MB>.2f', MB: raw_incoming_mail.size.to_f / 1024 / 1024)
+    mail.msg_size = format('%<MB>.2f', MB: size.to_f / 1024 / 1024)
 
     reply = NotificationFactory::Mailer.template(
       template:   'email_oversized',

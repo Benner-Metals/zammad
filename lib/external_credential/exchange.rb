@@ -8,6 +8,7 @@ class ExternalCredential::Exchange
   end
 
   def self.request_account_to_link(credentials = {}, app_required = true)
+    credentials = credentials.dup
     external_credential = ExternalCredential.find_by(name: 'exchange')
     raise Exceptions::UnprocessableContent, __('No Exchange app configured!') if !external_credential && app_required
 
@@ -215,7 +216,7 @@ class ExternalCredential::Exchange
     split = id_token.split('.')[1]
     return if split.blank?
 
-    JSON.parse(Base64.decode64(split)).symbolize_keys
+    JSON.parse(Base64.urlsafe_decode64(split)).symbolize_keys
   end
 
   def self.update_client_secret(previous_client_secret, current_client_secret)
