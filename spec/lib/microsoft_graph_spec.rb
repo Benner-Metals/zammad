@@ -259,7 +259,7 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
   end
 
-  describe '#get_raw_message_sha256', integration: false, required_envs: [], use_vcr: false do
+  describe '#get_raw_message_sha256', integration: false, required_envs: false, use_vcr: false do
     let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
 
     it 'returns the MIME digest used by an existing move receipt' do
@@ -270,7 +270,7 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
   end
 
-  describe '#get_message_sender_details', integration: false, required_envs: [], use_vcr: false do
+  describe '#get_message_sender_details', integration: false, required_envs: false, use_vcr: false do
     let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
     let(:body) do
       {
@@ -297,7 +297,7 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
   end
 
-  describe '#get_message_basic_details', integration: false, required_envs: [], use_vcr: false do
+  describe '#get_message_basic_details', integration: false, required_envs: false, use_vcr: false do
     let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
 
     before do
@@ -322,7 +322,7 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
   end
 
-  describe 'retry-after handling', integration: false, required_envs: [], use_vcr: false do
+  describe 'retry-after handling', integration: false, required_envs: false, use_vcr: false do
     let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
     let(:body) do
       '{
@@ -399,7 +399,7 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
   end
 
-  describe 'HTTP logging', integration: false, required_envs: [], use_vcr: false do
+  describe 'HTTP logging', integration: false, required_envs: false, use_vcr: false do
     let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
 
     context 'when the request fails' do
