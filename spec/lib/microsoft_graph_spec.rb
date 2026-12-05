@@ -259,6 +259,17 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
   end
 
+  describe '#get_raw_message_sha256', integration: false, required_envs: [], use_vcr: false do
+    let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
+
+    it 'returns the MIME digest used by an existing move receipt' do
+      mime = "Subject: Test\r\n\r\nBody"
+      stub_request(:get, 'https://graph.microsoft.com/v1.0/users/me/messages/graph-id/$value').to_return(body: mime)
+
+      expect(client.get_raw_message_sha256('graph-id')).to eq(Digest::SHA256.hexdigest(mime))
+    end
+  end
+
   describe '#get_message_sender_details', integration: false, required_envs: [], use_vcr: false do
     let(:client) { described_class.new(access_token: 'token', mailbox: 'me') }
     let(:body) do
@@ -295,10 +306,10 @@ RSpec.describe MicrosoftGraph, :aggregate_failures, integration: true, required_
     end
 
     context 'with the message size property' do
-      let(:body) { { id: 'graph-id', singleValueExtendedProperties: [{ id: 'Long 0xe08', value: '2630' }] } }
+      let(:body) { { id: 'graph-id', '@odata.etag' => 'v1', singleValueExtendedProperties: [{ id: 'Long 0xe08', value: '2630' }] } }
 
       it 'returns the size' do
-        expect(client.get_message_basic_details('graph-id')).to include(size: 2630)
+        expect(client.get_message_basic_details('graph-id')).to include(size: 2630, version: 'v1')
       end
     end
 

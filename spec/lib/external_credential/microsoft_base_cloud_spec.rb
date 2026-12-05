@@ -33,6 +33,13 @@ RSpec.describe ExternalCredential::MicrosoftBase, :aggregate_failures do
             create(:external_credential, name: provider.provider_name, credentials: cloud_credentials)
           end
 
+          it 'preserves the configured cloud in a partial app update' do
+            submitted = { client_id: 'updated' }.with_indifferent_access
+            verified = provider.app_verify(submitted)
+            expect(verified).to include(cloud: cloud)
+            expect(verified).not_to have_key(:client_secret)
+          end
+
           it 'uses the stored cloud for authorization and requests scopes for its resource' do
             uri = URI(provider.request_account_to_link[:authorize_url])
             scope = CGI.parse(uri.query).fetch('scope').first

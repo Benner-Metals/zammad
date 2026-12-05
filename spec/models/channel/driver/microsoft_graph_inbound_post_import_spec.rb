@@ -301,10 +301,12 @@ RSpec.describe Channel::Driver::MicrosoftGraphInbound, :aggregate_failures do
       message_id: 'message', mailbox: options[:user], cloud: 'global', client_tenant: nil, sha256: Digest::SHA256.hexdigest('mail'),
     }
     channel.save!
+    allow(graph).to receive(:get_raw_message_sha256).with('message').and_return(Digest::SHA256.hexdigest('mail'))
     allow(validator).to receive(:too_large?).and_return([20, 10])
     allow(driver).to receive(:process_oversized_mail)
     expect(driver.fetch(options, channel.reload)).to include(fetched: 0)
     expect(driver).not_to have_received(:process_oversized_mail)
+    expect(graph).not_to have_received(:get_raw_message)
     expect(graph).to have_received(:move_message)
   end
 

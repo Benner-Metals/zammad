@@ -281,6 +281,7 @@ class UserAgent
   # @option options [Integer] :open_timeout
   # @option options [Integer] :read_timeout
   # @option options [Boolean] :do_not_follow_redirects
+  # @option options [Boolean] :response_sha256_only return the digest of a successful GET without buffering its body
   # @option options [Integer] :max_response_size in bytes, a larger response fails before it is read completely
   # @option options [Hash, Boolean] :validate_safety to validate hostname safety via HostnameSafetyCheck.validate! with options as sub-keys
   # @option log [String] :facility is sub-key as in options[:log][:facility] providing name to use when logging in HttpLog
@@ -332,6 +333,8 @@ class UserAgent
           send_as_raw_body = options[:send_as_raw_body]
           response = if options[:max_response_size]
                        request_with_size_limit(http, request, options[:max_response_size], send_as_raw_body)
+                     elsif method == :get && options[:response_sha256_only]
+                       request_with_sha256(http, request)
                      elsif send_as_raw_body
                        http.request(request, send_as_raw_body)
                      else
@@ -347,6 +350,16 @@ class UserAgent
         success: false,
         code:    0,
       )
+    end
+  end
+
+  def self.request_with_sha256(http, request)
+    http.request(request) do |response|
+      next if !response.is_a?(Net::HTTPSuccess)
+
+      digest = Digest::SHA256.new
+      response.read_body { |chunk| digest.update(chunk) }
+      response.body = digest.hexdigest
     end
   end
 

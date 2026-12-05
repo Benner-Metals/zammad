@@ -226,15 +226,16 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
 
   def handle_oversized_message(message_id, meta, raw, too_large, count, count_all, track_move)
     pending = @channel.preferences[:microsoft_graph_pending_move] if track_move
-    receipt = if track_move && raw
+    receipt = if track_move && meta[:version].present?
+                move_context.merge(message_id:, graph_version: meta[:version])
+              elsif track_move && raw
                 move_receipt(message_id, raw)
-              elsif track_move
-                move_context.merge(message_id:, graph_version: meta[:version], size: meta[:size])
               end
 
     # Older builds stored only a MIME digest. Verify that one outstanding move with its original format.
-    if !raw && pending&.key?(:sha256) && message_id == pending_move_id
-      legacy_receipt = move_receipt(message_id, fetch_raw_message(message_id, count, count_all))
+    if pending&.key?(:sha256) && message_id == pending_move_id
+      digest = raw ? Digest::SHA256.hexdigest(raw) : @graph.get_raw_message_sha256(message_id)
+      legacy_receipt = move_context.merge(message_id:, sha256: digest)
       receipt = legacy_receipt if pending == legacy_receipt
     end
 
@@ -251,7 +252,7 @@ class Channel::Driver::MicrosoftGraphInbound < Channel::Driver::BaseEmailInbound
     end
 
     # A header-only rejection needs a Graph version to distinguish a changed item on a move retry.
-    if track_move && !raw && meta[:version].blank?
+    if track_move && !receipt
       raise 'Microsoft Graph did not return the version of the oversized message.'
     end
 
