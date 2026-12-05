@@ -88,7 +88,7 @@ class MicrosoftGraph
   end
 
   def get_message_basic_details(message_id)
-    result = make_request("messages/#{message_id}/?$expand=singleValueExtendedProperties($filter=Id%20eq%20'LONG%200x0E08')&$select=internetMessageHeaders,changeKey")
+    result = make_request("messages/#{message_id}/?$expand=singleValueExtendedProperties($filter=Id%20eq%20'LONG%200x0E08')&$select=internetMessageHeaders")
 
     size = result.fetch(:singleValueExtendedProperties, [])
       .find { |elem| elem[:id] == 'Long 0xe08' }
@@ -97,7 +97,7 @@ class MicrosoftGraph
 
     headers = headers_to_hash result.fetch(:internetMessageHeaders, {})
 
-    { headers:, size:, version: result[:changeKey] || result['@odata.etag'] }
+    { headers:, size:, version: result['@odata.etag'] }
   end
 
   def get_message_sender_details(message_id)
@@ -113,6 +113,10 @@ class MicrosoftGraph
 
   def get_raw_message(message_id)
     make_request("messages/#{message_id}/$value", json: false)
+  end
+
+  def get_raw_message_sha256(message_id)
+    make_request("messages/#{message_id}/$value", json: false, options: { response_sha256_only: true })
   end
 
   def mark_message_as_read(message_id)

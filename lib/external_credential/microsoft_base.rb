@@ -38,7 +38,7 @@ class ExternalCredential::MicrosoftBase < ExternalCredential::Base::ChannelXoaut
     request_account_to_link(params, false)
 
     stored_credentials = ExternalCredential.find_by(name: provider_name)&.credentials.to_h
-    params.reverse_merge(stored_credentials.slice('client_tenant', 'multi_tenant_app'))
+    params.reverse_merge(stored_credentials.slice('client_tenant', 'multi_tenant_app', 'cloud'))
   end
 
   def self.request_account_to_link(credentials = {}, app_required = true)
