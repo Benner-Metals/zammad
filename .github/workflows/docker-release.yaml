@@ -8,6 +8,8 @@ on:
   push:
     branches:
       - stable
+      # Older release lines only, not other branches named stable-* on the mirror.
+      - 'stable-[0-9]+.[0-9]+'
     tags:
       - '*'
   schedule:
@@ -22,7 +24,7 @@ jobs:
         runs-on:
           - runner: ubuntu-24.04
             platform: 'amd64'
-          - runner: ['self-hosted', 'arm64']
+          - runner: ubuntu-26.04-arm
             platform: 'arm64'
     runs-on: ${{ matrix.runs-on.runner }}
     steps:
@@ -139,15 +141,32 @@ jobs:
             type=sha,suffix=-arm64
 
       - name: Get incrementing Zammad version from the most recent tag
+        # The nearest tag on develop is an old release, so git describe gives a wrong version there.
+        if: github.ref != 'refs/heads/develop'
         # Make sure the number is always present (via --long), and pad it to four digits
         #   for proper alphabetical sorting in tools like updatecli (e.g. 7.0.0-0000, 7.1.0-0215).
         run: echo ZAMMAD_VERSION="$(git describe --tags --long | awk -F'-' '{printf "%s-%04d\n", $1, $(NF-1)}')" >> $GITHUB_ENV
 
       - name: Get Zammad major.minor version from the most recent tag
+        if: github.ref != 'refs/heads/develop'
         run: echo ZAMMAD_VERSION_MAJOR_MINOR="$(git describe --tags | cut -f1-2 -d.)" >> $GITHUB_ENV
 
       - name: Get Zammad major version from the most recent tag
+        if: github.ref != 'refs/heads/develop'
         run: echo ZAMMAD_VERSION_MAJOR="$(git describe --tags | cut -f1 -d.)" >> $GITHUB_ENV
+
+      - name: Check whether an older release line should get its version tags
+        # Only after its final release, so pre-release builds can't take X.Y, and only once stable
+        #   has moved on to a newer X.Y, so stable's own build of the same line keeps them.
+        if: startsWith(github.ref, 'refs/heads/stable-')
+        run: |
+          nearest_tag="$(git describe --tags --abbrev=0)"
+          stable_major_minor="$(git describe --tags origin/stable | cut -f1-2 -d.)"
+          # Before its X.Y.0 release, the nearest tag of stable-X.Y belongs to an older line.
+          branch_major_minor="${GITHUB_REF_NAME#stable-}"
+          if [[ "$nearest_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$ZAMMAD_VERSION_MAJOR_MINOR" == "$branch_major_minor" ]] && [[ "$ZAMMAD_VERSION_MAJOR_MINOR" != "$stable_major_minor" ]]; then
+            echo ZAMMAD_RELEASE_LINE_TAGS=true >> "$GITHUB_ENV"
+          fi
 
       - name: Get tags for final multiarch reference
         id: meta
@@ -159,11 +178,11 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'stable') }}
-            type=raw,value=${{ env.ZAMMAD_VERSION }},enable=${{ github.ref == format('refs/heads/{0}', 'stable') }}
-            type=raw,value=${{ env.ZAMMAD_VERSION_MAJOR_MINOR }},enable=${{ github.ref == format('refs/heads/{0}', 'stable') }}
-            type=raw,value=${{ env.ZAMMAD_VERSION_MAJOR }},enable=${{ github.ref == format('refs/heads/{0}', 'stable') }}
-            type=ref,event=branch
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/stable' }}
+            type=raw,value=${{ env.ZAMMAD_VERSION }},enable=${{ github.ref == 'refs/heads/stable' || env.ZAMMAD_RELEASE_LINE_TAGS == 'true' }}
+            type=raw,value=${{ env.ZAMMAD_VERSION_MAJOR_MINOR }},enable=${{ github.ref == 'refs/heads/stable' || env.ZAMMAD_RELEASE_LINE_TAGS == 'true' }}
+            type=raw,value=${{ env.ZAMMAD_VERSION_MAJOR }},enable=${{ github.ref == 'refs/heads/stable' }}
+            type=ref,event=branch,enable=${{ !startsWith(github.ref, 'refs/heads/stable-') }}
             type=ref,event=tag
             type=sha
         env:

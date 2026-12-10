@@ -3,25 +3,51 @@
 require 'jwt'
 
 class OmniAuth::Strategies::MicrosoftOffice365Database < OmniAuth::Strategies::MicrosoftOffice365
+  include OmniAuth::Strategies::DatabaseSettings
+
+  PROFILE_PHOTO_TIMEOUT = 5
+
   option :name, 'microsoft_office365'
 
-  def initialize(app, *args, &)
+  # Override the gem's DEFAULT_SCOPE ("openid User.Read Contacts.Read") to drop
+  # the Contacts.Read permission. Setting the scope option here makes the gem
+  # skip its `params[:scope] ||= DEFAULT_SCOPE` fallback.
+  option :scope, 'openid User.Read'
 
-    # database lookup
-    config  = Setting.get('auth_microsoft_office365_credentials') || {}
-    args[0] = config['app_id']
-    args[1] = config['app_secret']
-    tenant  = config['app_tenant'].presence || 'common'
+  def self.setup
+    config = Setting.get('auth_microsoft_office365_credentials') || {}
+    cloud  = MicrosoftCloud.new(config['cloud'])
+    tenant = config['app_tenant'].presence || 'common'
+
+    {
+      microsoft_cloud: cloud.name,
+      scope:           "openid #{cloud.graph_scope('User.Read')}",
+      client_id:       config['app_id'],
+      client_secret:   config['app_secret'],
+      client_options:  {
+        site:          "https://#{cloud.login_host}",
+        authorize_url: "/#{tenant}/oauth2/v2.0/authorize",
+        token_url:     "/#{tenant}/oauth2/v2.0/token",
+      },
+    }
+  rescue ArgumentError => e
+    { microsoft_cloud_error: e }
+  end
+
+  def request_phase
+    return fail!(:invalid_cloud, options[:microsoft_cloud_error]) if options[:microsoft_cloud_error]
 
     super
+  end
 
-    @options[:client_options][:authorize_url] = "/#{tenant}/oauth2/v2.0/authorize"
-    @options[:client_options][:token_url]     = "/#{tenant}/oauth2/v2.0/token"
+  def callback_phase
+    return fail!(:invalid_cloud, options[:microsoft_cloud_error]) if options[:microsoft_cloud_error]
 
-    # Override the gem's DEFAULT_SCOPE ("openid User.Read Contacts.Read") to drop
-    # the Contacts.Read permission. Setting the scope option here makes the gem
-    # skip its `params[:scope] ||= DEFAULT_SCOPE` fallback.
-    @options[:scope] = 'openid User.Read'
+    super
+  end
+
+  def raw_info
+    @raw_info ||= access_token.get("#{microsoft_cloud.graph_base_url}me").parsed
   end
 
   # The gem's raw_info only calls the Graph /me REST endpoint, which never
@@ -40,5 +66,27 @@ class OmniAuth::Strategies::MicrosoftOffice365Database < OmniAuth::Strategies::M
   rescue JWT::DecodeError => e
     Rails.logger.warn { "Failed to decode MS365 ID token: #{e.message}" }
     {}
+  end
+
+  private
+
+  def microsoft_cloud
+    MicrosoftCloud.new(options&.[](:microsoft_cloud))
+  end
+
+  # Replaces the gem's version, which fails the whole login on any photo error
+  # but a missing photo (e.g. while Exchange Online is down) - the avatar is optional.
+  def avatar_file
+    photo = access_token.get("#{microsoft_cloud.graph_base_url}me/photo/$value") { |req| req.options.timeout = PROFILE_PHOTO_TIMEOUT }
+    ext   = photo.content_type.to_s.delete_prefix('image/')
+
+    Tempfile.new(['avatar', ".#{ext}"]).tap do |file|
+      file.binmode
+      file.write(photo.body)
+      file.rewind
+    end
+  rescue ::OAuth2::Error, Faraday::Error => e
+    Rails.logger.warn { "Failed to fetch MS365 profile photo: #{e.message}" } if e.response.try(:status) != 404
+    nil
   end
 end

@@ -11,6 +11,7 @@ class ExternalCredential::Google < ExternalCredential::Base::ChannelXoauth2
   end
 
   def self.request_account_to_link(credentials = {}, app_required = true)
+    credentials = credentials.dup
     external_credential = ExternalCredential.find_by(name: 'google')
     raise Exceptions::UnprocessableContent, __('There is no Google app configured.') if !external_credential && app_required
 
@@ -280,7 +281,7 @@ class ExternalCredential::Google < ExternalCredential::Base::ChannelXoauth2
     split = id_token.split('.')[1]
     return if split.blank?
 
-    JSON.parse(Base64.decode64(split)).symbolize_keys
+    JSON.parse(Base64.urlsafe_decode64(split)).symbolize_keys
   end
 
   def self.generate_state
